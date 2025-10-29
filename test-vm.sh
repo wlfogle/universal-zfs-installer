@@ -2,12 +2,14 @@
 
 # ═══════════════════════════════════════════════════════════════════════════
 # 🧪 VM Testing Environment for Universal ZFS Installer
+# Uses MobaLiveCD for easy ISO/VM testing
 # ═══════════════════════════════════════════════════════════════════════════
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEST_DIR="${SCRIPT_DIR}/test-env"
+MOBALIVECD_DIR="${SCRIPT_DIR}/../mobalivecd-linux"
 DISK_SIZE="${DISK_SIZE:-50G}"
 MEMORY="${MEMORY:-8G}"
 CPUS="${CPUS:-4}"
@@ -30,6 +32,7 @@ check_dependencies() {
     
     command -v qemu-system-x86_64 &>/dev/null || missing+=("qemu-system-x86")
     command -v qemu-img &>/dev/null || missing+=("qemu-utils")
+    command -v python3 &>/dev/null || missing+=("python3")
     
     if [ ${#missing[@]} -gt 0 ]; then
         warn "Missing dependencies: ${missing[*]}"
@@ -37,13 +40,23 @@ check_dependencies() {
         echo
         if [[ $REPLY =~ ^[Yy]$ ]]; then
             sudo apt-get update -qq
-            sudo apt-get install -y qemu-system-x86 qemu-utils ovmf
+            sudo apt-get install -y qemu-system-x86 qemu-utils ovmf python3 python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
         else
             error "Cannot proceed without dependencies"
         fi
     fi
     
     log "✓ All dependencies installed"
+}
+
+setup_mobalivecd() {
+    if [ ! -d "$MOBALIVECD_DIR" ]; then
+        log "Cloning MobaLiveCD..."
+        git clone -q https://github.com/wlfogle/mobalivecd-linux "$MOBALIVECD_DIR" || \
+            error "Failed to clone MobaLiveCD"
+    fi
+    
+    log "✓ MobaLiveCD ready"
 }
 
 download_iso() {
@@ -254,12 +267,14 @@ cleanup() {
 
 show_help() {
     cat <<EOF
-VM Testing Environment for Universal ZFS Installer
+🧪 VM Testing Environment for Universal ZFS Installer
 
 Usage: $0 [command] [options]
 
 Commands:
-    test        Run full test (download ISO, create VM, start)
+    test        Test with MobaLiveCD GUI (recommended)
+    quick       Quick test - just launch ISO in VM
+    qemu        Raw QEMU test mode (advanced)
     boot        Boot previously installed system
     clean       Clean up test environment
     help        Show this help
@@ -270,11 +285,14 @@ Options:
     CPUS        Number of CPUs (default: 4)
 
 Examples:
-    # Basic test with defaults
+    # Easy GUI test (recommended)
     ./test-vm.sh test
     
-    # Test with custom resources
-    MEMORY=16G CPUS=8 ./test-vm.sh test
+    # Quick launch
+    ./test-vm.sh quick
+    
+    # Advanced QEMU mode
+    MEMORY=16G CPUS=8 ./test-vm.sh qemu
     
     # Boot installed system
     ./test-vm.sh boot
@@ -283,11 +301,53 @@ Examples:
     ./test-vm.sh clean
 
 Notes:
-    - Requires KVM support (enabled by default on Linux)
+    - Uses MobaLiveCD for easy VM testing
     - Downloads ~4GB Kubuntu ISO on first run
-    - Installer will be available in VM at /media/installer/
-    - Use 'sudo ./install.sh' or 'sudo ./auto-install.sh' in VM
+    - Installer will be at /media/installer/ in VM
+    - Run: sudo /media/installer/auto-install.sh
+    - Test disk: /dev/vda (50GB virtual)
 EOF
+}
+
+test_with_mobalivecd() {
+    log "Setting up MobaLiveCD testing environment..."
+    
+    check_dependencies
+    setup_mobalivecd
+    
+    local kubuntu_iso=$(download_iso)
+    local test_disk=$(create_test_disk)
+    local installer_iso=$(create_installer_iso)
+    
+    log "Launching MobaLiveCD GUI..."
+    log ""
+    log "Instructions:"
+    log "  1. MobaLiveCD will open"
+    log "  2. Select the Kubuntu ISO: $kubuntu_iso"
+    log "  3. VM will boot from live ISO"
+    log "  4. In VM, installer is at /media/installer/"
+    log "  5. Run: sudo /media/installer/auto-install.sh"
+    log ""
+    log "Press Enter to launch MobaLiveCD..."
+    read
+    
+    cd "$MOBALIVECD_DIR"
+    python3 mobalivecd.py "$kubuntu_iso" || error "MobaLiveCD failed"
+}
+
+quick_test() {
+    log "Quick test mode - GUI only..."
+    
+    check_dependencies
+    setup_mobalivecd
+    
+    local kubuntu_iso=$(download_iso)
+    
+    log "Opening Kubuntu ISO in MobaLiveCD..."
+    cd "$MOBALIVECD_DIR"
+    python3 mobalivecd.py "$kubuntu_iso" &
+    
+    log "✓ VM launched! Installer will be at /media/installer/ in the VM"
 }
 
 main() {
@@ -295,6 +355,13 @@ main() {
     
     case "$command" in
         test)
+            test_with_mobalivecd
+            ;;
+        quick)
+            quick_test
+            ;;
+        qemu)
+            # Original QEMU method
             check_dependencies
             local kubuntu_iso=$(download_iso)
             local test_disk=$(create_test_disk)
